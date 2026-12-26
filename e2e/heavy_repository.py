@@ -59,12 +59,10 @@ def python_files(linters):
     return linters.get("PYTHON_RUFF", {}).get("files_number") or 0
 
 
-def count_python_files(folder):
-    return sum(
-        name.endswith(PYTHON_EXTENSIONS)
-        for _root, _folders, names in os.walk(folder)
-        for name in names
-    )
+# The files ignored by git are not linted, and not committed in the workspace either
+def count_python_files(context, folder):
+    files = context.git(folder, "ls-files").splitlines()
+    return sum(name.strip('"').endswith(PYTHON_EXTENSIONS) for name in files)
 
 
 # The same folders are used for all the runs of a version: copying them is slow
@@ -96,6 +94,7 @@ def alternate(context, name, sources, content, runs, prepare=None):
         "s",
         statistics.median(seconds["reference"]),
     )
+    reports["expected"] = count_python_files(context, folders["candidate"])
     return reports
 
 
@@ -105,7 +104,7 @@ def core(context, sources):
     if reports is None:
         return
     result, linters = reports["candidate"]
-    expected = count_python_files(sources)
+    expected = reports["expected"]
     context.check(
         "HEAVY-CORE",
         result.code in (0, 1)
@@ -171,7 +170,7 @@ def native(context, sources):
     if "no stable version" in result.log:
         context.record("NATIVE-VERSION", "SKIP", "this version has no native release")
         return
-    expected = count_python_files(sources)
+    expected = count_python_files(context, folder)
     runs = []
     for name in ("first-run", "unchanged-run"):
         result = mode.run(name, folder, "--native")

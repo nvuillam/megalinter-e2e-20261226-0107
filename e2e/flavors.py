@@ -7,6 +7,8 @@ import shutil
 from common import FAIL, OK, WARN, failing, read_file, read_report, write_files
 
 # Applied by mega-linter-runner, which also stops the container
+# Under this number, one changed rule is enough to halve the errors of a linter
+MIN_ERRORS_DROP = 20
 LINT_TIMEOUT = 4500
 CONFIG = """---
 JSON_REPORTER: true
@@ -98,6 +100,13 @@ def compare(context, candidate, reference, removed):
     common = sorted(set(new) & set(old))
     lost = [name for name in common if errors(old[name]) and not errors(new[name])]
     context.check("FINDINGS-LOST", not lost, f"no error found anymore: {lost}")
+    dropped = [
+        f"{name} {errors(old[name])} -> {errors(new[name])}"
+        for name in common
+        if errors(old[name]) >= MIN_ERRORS_DROP
+        and 0 < errors(new[name]) < errors(old[name]) / 2
+    ]
+    context.check("FINDINGS-DROPPED", not dropped, dropped, WARN)
     slower = [
         f"{name} {old[name].get('elapsed_time_s')}s -> {new[name].get('elapsed_time_s')}s"
         for name in common

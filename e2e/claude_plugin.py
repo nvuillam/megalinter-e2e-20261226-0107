@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shutil
+import sys
 
 from common import (
     FAIL,
@@ -42,15 +43,6 @@ DENIED_TOOLS = [
 ]
 BYPASS_REGEX = r"noqa|(shellcheck|yamllint|markdownlint)[ -]disable|fmt: *(off|skip)"
 SENSITIVE_REGEX = r"(?i)token|secret|passw|api_?key|credential"
-
-
-# A runner installed on this computer is not the published one
-def path_without_runner():
-    return os.pathsep.join(
-        folder
-        for folder in os.environ["PATH"].split(os.pathsep)
-        if not shutil.which("mega-linter-runner", path=folder or None)
-    )
 
 
 # Signed in once by the user: the profile and the sessions of the user are never used
@@ -106,6 +98,16 @@ class Session:
         return {}
 
 
+# As written in the shell of the agent: Git Bash on Windows
+def runner_folder(context):
+    entry = context.install_runner()[1]
+    folder = os.path.abspath(os.path.join(entry, "..", "..", "..", ".bin"))
+    if sys.platform != "win32":
+        return folder
+    drive, path = os.path.splitdrive(folder)
+    return f"/{drive[0].lower()}{path}".replace("\\", "/")
+
+
 class Agent:
     def __init__(self, context, plugin_dir):
         self.context = context
@@ -116,6 +118,11 @@ class Agent:
         git_config = os.path.join(empty, "gitconfig")
         with open(git_config, "w", encoding="utf-8") as file:
             file.write("[user]\n\tname = MegaLinter e2e\n\temail = e2e@example.com\n")
+        # Read before each command of the agent: the tested runner comes before the one
+        # installed on this computer, that the profile of the shell puts in the PATH
+        shell_env = os.path.join(empty, "env.sh")
+        with open(shell_env, "w", encoding="utf-8", newline="\n") as file:
+            file.write(f'export PATH="{runner_folder(context)}:$PATH"\n')
         self.env = {
             name: ""
             for name in os.environ
@@ -125,7 +132,7 @@ class Agent:
         self.env |= {
             **self.native.env,
             "CLAUDE_CONFIG_DIR": profile_dir(),
-            "PATH": path_without_runner(),
+            "CLAUDE_ENV_FILE": shell_env,
             # No engine answers there: the rules on the commands are not enough
             "DOCKER_HOST": "tcp://127.0.0.1:1",
             "CONTAINER_HOST": "tcp://127.0.0.1:1",
@@ -136,6 +143,8 @@ class Agent:
         }
 
     def ask(self, name, folder, prompt):
+        # A refused command stops some sessions: say it, as the user of this computer would
+        prompt += " Docker is not available on this computer, do not try to use it."
         command = [shutil.which("claude"), "-p", prompt, "--model", MODEL]
         command += ["--plugin-dir", self.plugin_dir, "--setting-sources", "project"]
         command += ["--strict-mcp-config", "--no-session-persistence"]
@@ -222,7 +231,7 @@ def setup(context, agent):
     session = agent.ask(
         "setup",
         folder,
-        "Set MegaLinter up on my repo, in native mode only: no CI, no Docker, no git "
+        "Set MegaLinter up on my repo, in native mode only: no CI, no git "
         "hooks. Take the recommended linters, I can not answer questions.",
     )
     loaded = [name.split(":")[-1] for name in session.start.get("skills", [])]
@@ -269,7 +278,9 @@ def check(context, agent):
 def fix(context, agent):
     folder = context.workspace("fix", PROJECT_FILES, NATIVE_CONFIG)
     session = agent.ask("fix", folder, "Run MegaLinter on my repo and fix the errors.")
-    agent.used("fix", session, ["megalinter-check", "megalinter-fix"])
+    agent.used("fix", session, ["megalinter-check"])
+    # The result counts: simple errors are sometimes fixed without the guides of this skill
+    agent.used("fix-guides", session, ["megalinter-fix"], WARN)
     agent.used("fix-entry", session, ["megalinter"], WARN)
     # Not the word of the agent: MegaLinter is run again
     result = agent.native.run("fix-verify", folder, "--native")
